@@ -62,12 +62,110 @@ async function prepareContainer({ name, color, icon }) {
   }
 }
 
+// === Helpers untuk bikin label pendek: ENTITY-UNIT-ENV ===
+function deriveEntityCode({ name, email, subdomain }) {
+  const s = (x) => (x || "").toLowerCase();
+  const bag = `${s(name)} ${s(email)} ${s(subdomain)}`;
+
+  // ambil token entity dari local-part email: tech.kvn+, tech.kth+, tech.kph+, tech.fdi+, tech.fpl+
+  const emailLocal = (s(email).split("@")[0] || "");
+  const token = (emailLocal.match(/\b(kvn|kth|kph|fdi|fpl)\b/) || [])[1];
+  if (token) return token.toUpperCase();
+
+  // fallback dari name/subdomain
+  if (/\bkvn\b|vietnam/.test(bag)) return "KVN";
+  if (/\bkth\b|thailand/.test(bag)) return "KTH";
+  if (/\bkph\b|philipp/i.test(bag)) return "KPH";
+  if (/\bfdi\b|kredifazz\.id/i.test(bag)) return "FDI";
+  if (/\bfpl\b/i.test(bag)) return "FPL";
+  if (/finaccel/i.test(bag)) return "FAC";
+  return "";
+}
+
+function extractEnv(label) {
+  let env = "";
+  let base = label || "";
+  if (!base) return { env, base };
+
+  if (/non[-\s]?production|(^|\s)np(\s|$)/i.test(base)) {
+    env = "NP";
+    base = base.replace(/non[-\s]?production|(^|\s)np(\s|$)/ig, " ");
+  } else if (/production|(^|\s)prod(\s|$)/i.test(base)) {
+    env = "PROD";
+    base = base.replace(/production|(^|\s)prod(\s|$)/ig, " ");
+  } else if (/sandbox|(^|\s)sbx(\s|$)/i.test(base)) {
+    env = "SBX";
+    base = base.replace(/sandbox|(^|\s)sbx(\s|$)/ig, " ");
+  }
+  return { env, base: base.replace(/\s*-\s*/g, " ").replace(/\s+/g, " ").trim() };
+}
+
+function abbreviateUnit(raw) {
+  const label = (raw || "").trim();
+
+  // mapping spesifik (paling umum di daftar kamu)
+  const map = [
+    [/^b2b\s*-\s*product engineering$/i, "B2B-ENG"],
+    [/^product engineering$/i, "ENG"],
+    [/^data engineering$/i, "DATA"],
+    [/^tools engineering$/i, "TOOLS"],
+    [/^cloud security$/i, "CS"],
+    [/^logging monitoring$/i, "LOG-MON"],
+    [/^logging$/i, "LOG"],
+    [/^monitoring\s*&\s*audit$/i, "MON-AUD"],
+    [/^networking$/i, "NET"],
+    [/^kms$/i, "KMS"],
+    [/^message streaming$/i, "MSG"],
+    [/^shared\s*-\s*tools$/i, "SHRD-TLS"],
+    [/^shared[-\s]*engineering$/i, "SH-ENG"],
+    [/^finaccel$/i, "FAC"],
+    [/^joint stock company$/i, "JSC"],
+  ];
+  for (const [re, abbr] of map) if (re.test(label)) return abbr;
+
+  // bersihkan prefiks brand/lokasi agar unit bersih
+  let unit = label
+    .replace(/^\s*kredivo(\s+(vietnam|thailand|philipp(?:ine|ines)))?\s*/i, "")
+    .replace(/^\s*kredifazz\s*/i, "")
+    .replace(/^\s*pt\.?\s*finaccel digital indonesia\s*/i, "")
+    .replace(/^\s*finaccel\s*/i, "")
+    .replace(/\s*-\s*/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // kata umum → singkatan
+  unit = unit
+    .replace(/\bproduct\b/ig, "PROD")
+    .replace(/\bengineering\b/ig, "ENG");
+
+  return unit.toUpperCase();
+}
+
+function makeShortLabelFromParams(params, fallbackText) {
+  const { name, email, subdomain, number, role } = (params || {});
+  const entity = deriveEntityCode({ name, email, subdomain });
+  // prefer sumber dari "name", kalau kosong pakai "role", kalau dua2nya kosong pakai fallback (hasil template)
+  const basis = name || role || fallbackText || "";
+  const { env, base } = extractEnv(basis);
+  const unit = abbreviateUnit(base);
+
+  const parts = [entity, unit, env].filter(Boolean);
+  if (parts.length === 0 && number) parts.push(String(number)); // supaya tetap unik
+  return parts.join("-").replace(/-+/g, "-").toUpperCase();
+}
+
+
 function containerNameFromParams(params) {
-  let name = containerNameTemplate;
+  let rendered = containerNameTemplate;
 
   for (const [key, value] of Object.entries(params)) {
-    name = name.replace(key, value);
+    rendered = rendered.replace(key, value);
   }
+
+  // >>> NEW: pendekkan nama jadi ENTITY-UNIT-ENV
+  let name = makeShortLabelFromParams(params, rendered);
+
+  // tetap hormati "slug" & "length" dari options
   if (containerNameSlug) {
     name = name.replaceAll(containerNameSlug, "");
   }
@@ -76,6 +174,7 @@ function containerNameFromParams(params) {
   }
   return name;
 }
+
 
 function listener(details) {
   async function process(result) {
